@@ -940,7 +940,7 @@ static void print_operand_helper(PrinterCtx* ctx, NodeClass oc, const Node* op) 
             shd_print(ctx->printer, "%s", emit_node(ctx, op));
         }
     } else {
-        shd_print(ctx->printer, get_node_name_reference(ctx, op));
+        shd_print(ctx->printer, "%s", get_node_name_reference(ctx, op));
     }
     shd_print(ctx->printer, RESET);
 
