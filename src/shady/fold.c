@@ -546,15 +546,9 @@ static inline const Node* fold_simplify_memory_ops(const Node* node) {
                 reapply_ptr_casts(node, changes, &r);
             }
 
+            // there _was_ a rule here that said
             // PtrCompositeElement(PtrArrayElementOffset(x, o), i) => PtrCompositeElement(x, o + i)
-            if (payload.ptr->tag == PtrArrayElementOffset_TAG) {
-                PtrArrayElementOffset other_offset = payload.ptr->payload.ptr_array_element_offset;
-                payload.ptr = other_offset.ptr;
-                payload.index = prim_op_helper(arena, add_op, mk_nodes(arena, to_ptr_size(other_offset.offset), to_ptr_size(payload.index)));
-                r = ptr_composite_element(arena, payload);
-                reapply_ptr_casts(node, changes, &r);
-                break;
-            }
+            // but this doesn't make sense! PtrArrayElementOffset shifts the pointer value by sizeof(T) whilst PtrCompositeElement shifts it by a fraction of it.
             break;
         }
         case PtrArrayElementOffset_TAG: {
