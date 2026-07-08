@@ -148,7 +148,7 @@ static ShdBuiltin get_member_builtin(SpvParser* parser, SpvId id, int member_id)
     if (!builtin)
         return ShdBuiltinsCount;
     ShdBuiltin b = shd_get_builtin_by_spv_id(*builtin->payload.literals.data);
-    assert(b != ShdBuiltinsCount && "Unsupported builtin");
+    //assert(b != ShdBuiltinsCount && "Unsupported builtin");
     return b;
 }
 
@@ -222,7 +222,7 @@ static AddressSpace convert_storage_class(SpvStorageClass class) {
         case SpvStorageClassCrossWorkgroup:        return AsGlobal;
         case SpvStorageClassPhysicalStorageBuffer: return AsGlobal;
         case SpvStorageClassPrivate:               return AsPrivate;
-        case SpvStorageClassFunction:              return AsPrivate;
+        case SpvStorageClassFunction:              return AsFunction;
         case SpvStorageClassGeneric:               return AsGeneric;
         case SpvStorageClassPushConstant:          return AsPushConstant;
         case SpvStorageClassAtomicCounter:
@@ -251,6 +251,29 @@ static AddressSpace convert_storage_class(SpvStorageClass class) {
             break;
     }
     shd_error("s2s: Unsupported storage class: %d\n", class);
+}
+
+static Nodes find_local_size(SpvParser* parser, SpvId fn) {
+    SpvDeco* local_size = find_decoration(parser, fn, -2, SpvExecutionModeLocalSize);
+    if (local_size) {
+        assert(local_size->payload.literals.count == 3);
+        return mk_nodes(parser->arena,
+            shd_int32_literal(parser->arena, local_size->payload.literals.data[0]),
+            shd_int32_literal(parser->arena, local_size->payload.literals.data[1]),
+            shd_int32_literal(parser->arena, local_size->payload.literals.data[2]));
+    }
+    SpvDeco* local_size_id = find_decoration(parser, fn, -2, SpvExecutionModeLocalSizeId);
+    if (local_size_id) {
+        assert(local_size_id->payload.literals.count == 3);
+        return mk_nodes(parser->arena,
+            get_def_ssa_value(parser, local_size_id->payload.literals.data[0]),
+            get_def_ssa_value(parser, local_size_id->payload.literals.data[1]),
+            get_def_ssa_value(parser, local_size_id->payload.literals.data[2]));
+    }
+    return mk_nodes(parser->arena,
+        shd_int32_literal(parser->arena, 0),
+        shd_int32_literal(parser->arena, 0),
+        shd_int32_literal(parser->arena, 0));
 }
 
 typedef enum {
@@ -571,6 +594,8 @@ static size_t parse_spv_instruction_at(SpvParser* parser, size_t instruction_off
             break;
         }
         // more debug nonsense
+        case SpvOpLine:
+        case SpvOpNoLine:
         case SpvOpModuleProcessed:
         case SpvOpSource:
         case SpvOpSourceExtension:
@@ -941,30 +966,20 @@ static size_t parse_spv_instruction_at(SpvParser* parser, size_t instruction_off
                 name = entry_point_name->payload.str;
 
                 if (strcmp(entry_point_type->payload.str, "Compute") == 0) {
-                    SpvDeco* wg_size_dec = find_decoration(parser, result, -2, SpvExecutionModeLocalSize);
-                    assert(wg_size_dec && wg_size_dec->payload.literals.count == 3 && "we require kernels decorated with a workgroup size");
                     annotations = shd_nodes_append(parser->arena, annotations, annotation_values(parser->arena, (AnnotationValues) {
                         .name = "WorkgroupSize",
-                        .values = mk_nodes(parser->arena,
-                                           shd_int32_literal(parser->arena, wg_size_dec->payload.literals.data[0]),
-                                           shd_int32_literal(parser->arena, wg_size_dec->payload.literals.data[1]),
-                                           shd_int32_literal(parser->arena, wg_size_dec->payload.literals.data[2]))
+                        .values = find_local_size(parser, result)
                     }));
                 } else if (strcmp(entry_point_type->payload.str, "Mesh") == 0) {
-                    SpvDeco* wg_size_dec = find_decoration(parser, result, -2, SpvExecutionModeLocalSize);
                     SpvDeco* wg_num_vertices_dec = find_decoration(parser, result, -2, SpvExecutionModeOutputVertices);
                     SpvDeco* wg_num_prims_dec = find_decoration(parser, result, -2, SpvExecutionModeOutputPrimitivesEXT);
 
-                    assert(wg_size_dec && wg_size_dec->payload.literals.count == 3 && "we require kernels decorated with a workgroup size");
                     assert(wg_num_vertices_dec && wg_num_vertices_dec->payload.literals.count == 1);
                     assert(wg_num_prims_dec && wg_num_prims_dec->payload.literals.count == 1);
 
                     annotations = shd_nodes_append(parser->arena, annotations, annotation_values(parser->arena, (AnnotationValues) {
                         .name = "WorkgroupSize",
-                        .values = mk_nodes(parser->arena,
-                                           shd_int32_literal(parser->arena, wg_size_dec->payload.literals.data[0]),
-                                           shd_int32_literal(parser->arena, wg_size_dec->payload.literals.data[1]),
-                                           shd_int32_literal(parser->arena, wg_size_dec->payload.literals.data[2]))
+                        .values = find_local_size(parser, result)
                     }));
                     annotations = shd_nodes_append(parser->arena, annotations, annotation_values(parser->arena, (AnnotationValues) {
                         .name = "NumVertices",
@@ -1338,14 +1353,21 @@ static size_t parse_spv_instruction_at(SpvParser* parser, size_t instruction_off
 
             break;
         }
+        case SpvOpExtInstWithForwardRefsKHR:
         case SpvOpExtInst: {
             String set = get_def_string(parser, instruction[3]);
             assert(set);
+
+            if (strcmp(set, "NonSemantic.Shader.DebugInfo.100") == 0) {
+                break;
+            }
+
             uint32_t opcode = instruction[4];
             size_t num_args = size - 5;
             LARRAY(const Node*, args, num_args);
             for (size_t i = 0; i < num_args; i++)
-                args[i] = get_def_ssa_value(parser, instruction[5 + i]);
+                args[i] = get_definition_by_id(parser, instruction[5 + i])->node;
+                //args[i] = get_def_ssa_value(parser, instruction[5 + i]);
 
             const Node* value = NULL;
             if (strcmp(set, "OpenCL.std") == 0) {
@@ -1465,21 +1487,30 @@ static size_t parse_spv_instruction_at(SpvParser* parser, size_t instruction_off
                 }
             }
 
-            BodyBuilder* bb = parser->current_block.builder;
             parser->defs[result].type = Value;
             if (value)
                 parser->defs[result].node = value;
             else {
                 const Type* t = NULL;
                 if (has_result) {
-                    t = qualified_type_helper(a, a->config.rules.scopes.bottom, get_def_type(parser, result_t));
+                    t = get_def_type(parser, result_t);
+                    if (t != empty_multiple_return_type(a))
+                        t = qualified_type_helper(a, a->config.rules.scopes.bottom, t);
                 }
                 const Node* ext_op = shd_make_ext_spv_op(a, set, opcode, has_result, t, num_args);
-                parser->defs[result].node = shd_bld_add_instruction(bb, ext_instr(a, (ExtInstr) {
-                    .mem = shd_bld_mem(bb),
-                    .def = ext_op,
-                    .arguments = shd_nodes(a, num_args, args),
-                }));
+                if (parser->fun) {
+                    BodyBuilder* bb = parser->current_block.builder;
+                    parser->defs[result].node = shd_bld_add_instruction(bb, ext_instr(a, (ExtInstr) {
+                        .mem = shd_bld_mem(bb),
+                        .def = ext_op,
+                        .arguments = shd_nodes(a, num_args, args),
+                    }));
+                } else {
+                    parser->defs[result].node = ext_value(a, (ExtValue) {
+                        .def = ext_op,
+                        .arguments = shd_nodes(a, num_args, args),
+                    });
+                }
             }
             break;
         }
@@ -1592,6 +1623,48 @@ static size_t parse_spv_instruction_at(SpvParser* parser, size_t instruction_off
                 .arguments = shd_nodes(a, size - 1, operands),
             }));
             parser->current_block.builder = NULL;
+            break;
+        }
+        case SpvOpGroupNonUniformBallotBitCount:
+        case SpvOpGroupNonUniformIAdd:
+        case SpvOpGroupNonUniformFAdd:
+        case SpvOpGroupNonUniformIMul:
+        case SpvOpGroupNonUniformFMul:
+        case SpvOpGroupNonUniformSMin:
+        case SpvOpGroupNonUniformUMin:
+        case SpvOpGroupNonUniformFMin:
+        case SpvOpGroupNonUniformSMax:
+        case SpvOpGroupNonUniformUMax:
+        case SpvOpGroupNonUniformFMax:
+        case SpvOpGroupNonUniformBitwiseAnd:
+        case SpvOpGroupNonUniformBitwiseOr:
+        case SpvOpGroupNonUniformBitwiseXor:
+        case SpvOpGroupNonUniformLogicalAnd:
+        case SpvOpGroupNonUniformLogicalOr:
+        case SpvOpGroupNonUniformLogicalXor: {
+            parser->defs[result].type = Value;
+            // the pattern is an array of null except for the group operation
+            LARRAY(const Node*, pattern, size - 3);
+            size_t pattern_idx = 0;
+            // operands is an array of everything _except_ the group operation
+            LARRAY(const Node*, operands, size - 4);
+            size_t operands_idx = 0;
+            for (size_t i = 3; i < size; i++) {
+                bool is_group_op = i == 4;
+                pattern[pattern_idx++] = is_group_op ? shd_uint32_literal(a, instruction[i]) : NULL;
+                if (!is_group_op)
+                    operands[operands_idx++] = get_def_ssa_value(parser, instruction[i]);
+            }
+
+            const Type* t = get_def_type(parser, result_t);
+            if (t != empty_multiple_return_type(a))
+                t = qualified_type_helper(a, a->config.rules.scopes.bottom, t);
+
+            const Node* ext_op = ext_op_def_helper(a, "spirv.core", op, true, t, shd_nodes(a, pattern_idx, pattern));
+            parser->defs[result].node = ext_instr(a, (ExtInstr) {
+                .def = ext_op,
+                .arguments = shd_nodes(a, operands_idx, operands),
+            });
             break;
         }
         case SpvOpTypeImage: {
