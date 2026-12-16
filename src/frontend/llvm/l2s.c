@@ -194,12 +194,11 @@ const Node* l2s_convert_function(Parser* p, LLVMValueRef fn) {
     r = bit_cast_helper(a, ptr_type(a, (PtrType) { .address_space = AsGeneric, .pointed_type = shd_uword_type(a) }), r);
     shd_dict_insert(LLVMValueRef, const Node*, p->map, fn, r);
 
+    if (is_external)
+        shd_module_add_export(p->dst, name, f);
+
     size_t bb_count = LLVMCountBasicBlocks(fn);
     if (bb_count > 0) {
-        // only functions with a body can be exported
-        if (is_external)
-            shd_module_add_export(p->dst, name, f);
-
         LLVMBasicBlockRef first_bb = LLVMGetEntryBasicBlock(fn);
         shd_dict_insert(LLVMValueRef, const Node*, p->map, first_bb, f);
 
